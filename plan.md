@@ -1,6 +1,13 @@
 # BPM Pipeline Improvement Plan
 
-## Current State
+> **SUPERSEDED 2026-12-01.** Everything below was measured with mislabelled
+> TempoCNN classes (`np.linspace(30, 286, 256)`, ~+0.55 BPM at 170) instead of
+> the papers' class i = 30 + i. The "+1 BPM patch bias", the weighted peak and
+> Approach 5's onset tiebreak were all compensating for that labelling. With
+> correct labels the plain highest class wins and the tiebreak makes results
+> worse; both were removed. See `experiments/EXPERIMENT_LOG.md` (2026-12-01).
+
+## Current State (historical)
 
 TempoCNN (deepsquare-k16-3) with onset-assisted correction achieves **100% exact-match** accuracy (23/23) on the Kawaii Karnival test set (high-BPM electronic music, 165–175 BPM range).
 

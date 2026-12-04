@@ -1,6 +1,6 @@
 # KeyPipe
 
-A fast CLI tool for batch musical key and BPM detection. Detects keys using KeyNet CNN (Camelot notation) and BPM using librosa beat tracking. Automatically renames files in Mixed In Key format.
+A fast CLI tool for batch musical key and BPM detection. Detects keys using KeyNet CNN (Camelot notation) and BPM using the TempoCNN model via essentia. Automatically renames files in Mixed In Key format.
 
 ## Features
 
@@ -125,7 +125,7 @@ Minor (A)              Major (B)
 
 ### BPM Detection (TempoCNN)
 
-BPM detection uses the TempoCNN deep learning model (Schreiber & Müller, 2018/2019) via essentia. The CNN processes mel-band patches and outputs probability distributions over 256 BPM bins (30-286 BPM). Predictions are averaged across patches and the highest-probability bin within the requested range is selected.
+BPM detection uses the TempoCNN deep learning model (Schreiber & Müller, 2018/2019) via essentia. The CNN processes mel-band patches and outputs probability distributions over 256 tempo classes, one per whole BPM from 30 to 285. Predictions are averaged across patches and the highest-probability class within the requested range is the result.
 
 Requires the `deepsquare-k16-3.pb` model file in `models/` or `~/.keypipe/`.
 

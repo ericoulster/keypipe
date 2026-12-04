@@ -1,5 +1,56 @@
 # keypipe experiment log
 
+## 2026-12-01 — TempoCNN class labels were wrong; plain highest class wins
+
+**Who:** Eric + Claude.
+**Question:** The BPM post-processing (weighted peak ±1 bin, then an onset
+autocorrelation tiebreak) was never compared with the paper's method: take the
+highest class. Does it beat it?
+
+**Finding:** keypipe labelled TempoCNN's 256 classes with
+`np.linspace(30, 286, 256)` (class i -> 30 + 1.0039 i). Schreiber & Müller
+(ISMIR 2018 §3.2; SMC 2019 §2.2) define class i = 30 + i, 30..285. The labels
+drifted high: +0.35 BPM at 120, +0.55 at 171. That drift is the "+1 BPM patch
+bias" in plan.md, and the onset tiebreak (Approach 5) plus its tuning were
+compensating for it. The June "170->171 autocorr cliff" misses were the same
+error.
+
+**Method:** `experiments/bpm_bin_label_probe.py`, the 293-track stratified
+library sample (filename tags, octave-aware exact match, as in
+`bpm_wide_benchmark.py`). One network pass per track per backend; the old
+pipeline is re-implemented inline. 0 errors.
+
+**Results:**
+
+| Pipeline | essentia | ONNX |
+|---|---|---|
+| Old: stretched labels + weighted peak + onset tiebreak | 240/293 | 242/293 |
+| New: class i = 30 + i, highest class in range | **260/293** | **260/293** |
+| Tracks only new gets right / only old gets right | 28 / 8 (McNemar p = 0.001) | 22 / 4 (p = 0.0005) |
+
+- Pre-fix probe, ONNX only: correct labels + weighted peak also scored 260, and
+  correct labels + onset tiebreak scored 252. The tiebreak hurts once the labels
+  are right, and the weighted peak adds nothing.
+- Instrument checks: the inline old essentia pipeline reproduces the BPM keydup
+  stored for **195/195** sample tracks in its library DB. Production picking
+  equals an independent `30 + argmax` on **293/293** for both backends.
+  `detect()` matches on 5 end-to-end spot checks per backend.
+- The two backends now agree on **293/293** tracks.
+- Stored keydup labels: 159/195 right before the fix, 171/195 after. 23/195 (12%)
+  change. The sample is stratified by tempo, so the library-wide share will differ.
+- The old pipeline was tuned on half of this sample and the new one has no
+  tuned parameters, so the comparison, if anything, favours the old pipeline.
+
+**Change:** `BPMDetector.BPM_BINS = 30 + arange(256)`, highest class in range,
+onset tiebreak and weighted peak removed (both backends). keydup
+`CURRENT_ANALYSIS_VERSION` 1 -> 2 so existing BPMs are recomputed on the next
+rescan. The onset harnesses moved to `experiments/` and are marked superseded.
+
+**Lesson:** benchmark the paper's plain method before building
+post-processing on top of it. Every earlier check compared our pipeline with
+itself (essentia vs ONNX, or tuned vs untuned), so none could catch a shared
+labelling error.
+
 ## 2026-06-19 — Key-change detection validation
 
 **Who:** Eric + Claude.

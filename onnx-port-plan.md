@@ -58,6 +58,12 @@
    equivalent to essentia (ahead on holdout, behind on Kawaii, identical CNN
    probs to 3e-6). Gate satisfied: no quality compromise on platforms where
    essentia cannot ship at all. Pipeline parity: mel 1e-6, patches 3e-6.
+   **CORRECTION 2026-12-01:** the 170->171 misses were not an autocorr cliff.
+   The BPM classes were mislabelled (`linspace(30, 286, 256)` instead of
+   30 + i), so raw values sat ~0.55 high at 170 and the onset tiebreak was
+   rounding a labelling error. The onset step and its tuning were removed;
+   see `experiments/EXPERIMENT_LOG.md` (2026-12-01). The backend-parity
+   findings above still hold (both backends shared the labels).
 6. **CI/packaging**: add windows-2022 to the keydup matrix (no essentia there by
    dependency markers already); PyInstaller Windows artifact + self-test.
    **macOS DECIDED (2026-06-12): ONNX backend, essentia excluded from mac

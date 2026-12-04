@@ -1,10 +1,9 @@
 """ONNX BPM backend: TempoCNN without TensorFlow/essentia.
 
 Replaces essentia's TensorflowPredictTempoCNN with a numerically
-validated reimplementation (onnxruntime + numpy), and OnsetRate with
-librosa onset detection. Everything downstream (weighted peak, harmonic
-fold, onset-assisted correction) is inherited from BPMDetector
-unchanged.
+validated reimplementation (onnxruntime + numpy). Everything downstream
+(patch averaging, highest class in range, half/double-time fold) is
+inherited from BPMDetector unchanged.
 
 Input pipeline parity vs essentia (verified 2026-06-12):
 - mel frames match TensorflowInputTempoCNN to ~1e-6 (extracted
@@ -105,21 +104,4 @@ class OnnxBPMDetector(BPMDetector):
         self._min_bpm = min_bpm
         self._max_bpm = max_bpm
         self._predictor = OnnxTempoPredictor()
-        self._bpm_bins = np.linspace(self.BPM_MIN_BIN, self.BPM_MAX_BIN, self.NUM_BINS)
         self._available = True
-
-    # Peak-picking tuned on a 146-track stratified train split of the
-    # MIK-tagged library (onset_tuning.py, 2026-06-12); beat both the
-    # librosa defaults and the essentia OnsetRate reference on the
-    # held-out 147 tracks (119 vs 116 vs 117 octave-aware exact).
-    ONSET_PARAMS = dict(pre_max=3, post_max=10, pre_avg=100, post_avg=30,
-                        delta=0.0, wait=10)
-
-    def _detect_onsets(self, audio_44k: np.ndarray) -> np.ndarray:
-        import librosa
-
-        from keypipe.inference import SAMPLE_RATE
-
-        return librosa.onset.onset_detect(
-            y=audio_44k, sr=SAMPLE_RATE, units='time', **self.ONSET_PARAMS
-        )

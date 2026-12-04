@@ -255,15 +255,13 @@ class KeyDetector:
 
 class BPMDetector:
     """
-    BPM detector using TempoCNN with onset-assisted correction.
+    BPM detector using TempoCNN.
 
     Uses essentia's TensorflowPredictTempoCNN with the deepsquare-k16 model.
-    The CNN outputs per-patch probability distributions over 256 BPM bins
-    (30-286 BPM); we average across patches and take the weighted peak.
-
-    An onset autocorrelation step corrects borderline rounding errors:
-    when TempoCNN's raw float is far from the nearest integer (>0.3),
-    the onset-derived BPM acts as a tiebreaker for rounding direction.
+    The CNN outputs per-patch probability distributions over 256 tempo
+    classes; class i is exactly 30 + i BPM (30-285, Schreiber & Mueller,
+    ISMIR 2018). We average the probabilities across patches and take the
+    highest class inside the requested BPM range, as the paper does.
 
     Usage:
         detector = BPMDetector()
@@ -273,9 +271,11 @@ class BPMDetector:
 
     TEMPOCNN_SR = 11025  # TempoCNN expects 11025 Hz input
     BPM_MIN_BIN = 30
-    BPM_MAX_BIN = 286
     NUM_BINS = 256
-    _AUTOCORR_FS = 100  # impulse train sample rate for onset autocorrelation
+    # Whole-number class labels 30..285. An earlier np.linspace(30, 286, 256)
+    # stretched these by ~0.4% (+0.55 BPM at 171), which the removed onset
+    # tiebreaker was compensating for (experiments/EXPERIMENT_LOG.md, 2026-12-01).
+    BPM_BINS = BPM_MIN_BIN + np.arange(NUM_BINS, dtype=np.float64)
 
     def __init__(self, min_bpm: int = 55, max_bpm: int = 215):
         """
@@ -291,7 +291,6 @@ class BPMDetector:
 
         model_path = self._find_model()
         self._predictor = TensorflowPredictTempoCNN(graphFilename=str(model_path))
-        self._bpm_bins = np.linspace(self.BPM_MIN_BIN, self.BPM_MAX_BIN, self.NUM_BINS)
         self._available = True
 
     @staticmethod
@@ -319,131 +318,39 @@ class BPMDetector:
         """Load audio as mono float32 at 44100 Hz (corrupt-header safe)."""
         return load_audio_mono(audio_path, SAMPLE_RATE)
 
-    def _weighted_peak(self, probs: np.ndarray) -> tuple:
-        """Find the peak BPM using a weighted average around the argmax.
+    def _pick_bpm(self, probs: np.ndarray) -> tuple:
+        """Pick the BPM from patch-averaged class probabilities.
 
-        This gives sub-bin precision, which matters when the result is
-        later doubled/halved to correct for half-time detection.
+        Takes the highest-probability class inside [min_bpm, max_bpm]
+        (whole-number BPM). If no probability falls inside the range, the
+        overall peak is doubled/halved into range (half- or double-time).
+
+        Returns:
+            (bpm, confidence) - bpm as a float (x.5 is possible after
+            halving an odd class), confidence = that class's probability.
         """
-        best_idx = int(np.argmax(probs))
-        # Weighted average over a ±1 bin window around the peak
-        lo = max(0, best_idx - 1)
-        hi = min(len(probs), best_idx + 2)
-        window_probs = probs[lo:hi]
-        window_bins = self._bpm_bins[lo:hi]
-        total = window_probs.sum()
-        if total > 0:
-            tempo = float(np.dot(window_probs, window_bins) / total)
-        else:
-            tempo = float(self._bpm_bins[best_idx])
-        confidence = float(probs[best_idx])
+        in_range = (self.BPM_BINS >= self._min_bpm) & (self.BPM_BINS <= self._max_bpm)
+        masked = np.where(in_range, probs, 0.0)
+        if masked.sum() > 0:
+            idx = int(np.argmax(masked))
+            return float(self.BPM_BINS[idx]), float(probs[idx])
+
+        idx = int(np.argmax(probs))
+        tempo, confidence = float(self.BPM_BINS[idx]), float(probs[idx])
+        for mult in (2.0, 0.5, 4.0, 0.25):
+            if self._min_bpm <= tempo * mult <= self._max_bpm:
+                return tempo * mult, confidence
         return tempo, confidence
 
     def _predict_bpm_raw(self, audio_44k: np.ndarray) -> tuple:
-        """Run TempoCNN and return (raw_float_bpm, confidence).
-
-        Uses a weighted average around the probability peak for sub-bin
-        precision, then applies harmonic correction if outside range.
-        """
+        """Run TempoCNN over the whole track; return (bpm, confidence) unrounded."""
         audio_11k = librosa.resample(
             audio_44k, orig_sr=SAMPLE_RATE, target_sr=self.TEMPOCNN_SR
         )
         predictions = np.array(self._predictor(audio_11k))
         if predictions.size == 0:
             return 0.0, 0.0
-
-        avg = np.mean(predictions, axis=0)
-
-        mask = (self._bpm_bins >= self._min_bpm) & (self._bpm_bins <= self._max_bpm)
-        masked = avg.copy()
-        masked[~mask] = 0.0
-
-        if masked.sum() == 0:
-            tempo, confidence = self._weighted_peak(avg)
-            for mult in [2.0, 0.5, 4.0, 0.25]:
-                adjusted = tempo * mult
-                if self._min_bpm <= adjusted <= self._max_bpm:
-                    return adjusted, confidence
-            return tempo, confidence
-
-        return self._weighted_peak(masked)
-
-    def _detect_onsets(self, audio_44k: np.ndarray) -> np.ndarray:
-        """Onset times in seconds (backend hook; essentia here)."""
-        from essentia.standard import OnsetRate
-        onsets, _ = OnsetRate()(audio_44k)
-        return np.asarray(onsets)
-
-    def _onset_bpm(self, audio_44k: np.ndarray) -> Optional[float]:
-        """Derive BPM from onset positions via autocorrelation.
-
-        Builds an impulse train from detected onsets, autocorrelates it,
-        and finds the dominant periodicity in the BPM range.
-        Returns None if too few onsets are detected.
-        """
-        onsets = self._detect_onsets(audio_44k)
-
-        if len(onsets) < 8:
-            return None
-
-        fs = self._AUTOCORR_FS
-        duration = onsets[-1] + 1.0
-        signal = np.zeros(int(duration * fs))
-        for t in onsets:
-            idx = int(t * fs)
-            if 0 <= idx < len(signal):
-                signal[idx] = 1.0
-
-        corr = np.correlate(signal, signal, mode='full')
-        corr = corr[len(corr) // 2:]
-
-        min_lag = int(60.0 / self._max_bpm * fs)
-        max_lag = int(60.0 / self._min_bpm * fs)
-        if max_lag >= len(corr):
-            max_lag = len(corr) - 1
-
-        search = corr[min_lag:max_lag + 1]
-        if len(search) == 0:
-            return None
-
-        best_lag = min_lag + int(np.argmax(search))
-        return 60.0 * fs / best_lag
-
-    def _correct_with_onset(self, tempocnn_raw: float, onset_est: Optional[float]) -> int:
-        """Use onset BPM to correct borderline TempoCNN rounding.
-
-        When TempoCNN's raw float is >0.3 from the nearest integer,
-        the onset estimate acts as a tiebreaker for floor vs ceil.
-        Skipped for half-time detections (raw < min_bpm) where onset
-        estimates are unreliable.
-        """
-        if onset_est is None or tempocnn_raw < self._min_bpm:
-            return int(round(tempocnn_raw))
-
-        tcnn_rounded = int(round(tempocnn_raw))
-
-        # Harmonically align onset estimate to TempoCNN's range
-        onset_aligned = onset_est
-        for mult in [1.0, 2.0, 0.5, 4.0, 0.25]:
-            candidate = onset_est * mult
-            if abs(candidate - tempocnn_raw) < 10:
-                onset_aligned = candidate
-                break
-
-        onset_rounded = int(round(onset_aligned))
-
-        if tcnn_rounded == onset_rounded:
-            return tcnn_rounded
-
-        tcnn_frac = abs(tempocnn_raw - tcnn_rounded)
-        if tcnn_frac < 0.3:
-            return tcnn_rounded
-
-        # TempoCNN is borderline — use onset as tiebreaker
-        if onset_rounded < tcnn_rounded:
-            return int(np.floor(tempocnn_raw))
-        else:
-            return int(np.ceil(tempocnn_raw))
+        return self._pick_bpm(np.mean(predictions, axis=0))
 
     def detect(self, audio_path: Union[str, Path]) -> int:
         """
@@ -453,12 +360,10 @@ class BPMDetector:
             audio_path: Path to audio file
 
         Returns:
-            BPM as integer (rounded, with onset correction)
+            BPM as integer
         """
-        audio = self._load_mono(audio_path)
-        tempo_raw, _ = self._predict_bpm_raw(audio)
-        onset_est = self._onset_bpm(audio)
-        return self._correct_with_onset(tempo_raw, onset_est)
+        bpm, _ = self.detect_with_confidence(audio_path)
+        return bpm
 
     def detect_with_confidence(
         self,
@@ -474,9 +379,8 @@ class BPMDetector:
             Tuple of (bpm, confidence)
         """
         audio = self._load_mono(audio_path)
-        tempo_raw, confidence = self._predict_bpm_raw(audio)
-        onset_est = self._onset_bpm(audio)
-        return self._correct_with_onset(tempo_raw, onset_est), confidence
+        tempo, confidence = self._predict_bpm_raw(audio)
+        return int(round(tempo)), confidence
 
 
 def find_model_path(model_arg: Optional[str] = None) -> Path:

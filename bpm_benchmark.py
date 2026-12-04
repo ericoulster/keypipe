@@ -127,7 +127,9 @@ def detect_madmom(audio_path, lo, hi):
 
 
 def detect_tempocnn(audio_44k, lo, hi, predictor):
-    """TempoCNN with weighted-peak (window +-1)."""
+    """TempoCNN, highest class in range (same picking as production)."""
+    from keypipe.inference import BPMDetector
+
     audio_11k = librosa.resample(audio_44k, orig_sr=SAMPLE_RATE, target_sr=TEMPOCNN_SR)
     audio_11k = audio_11k.astype(np.float32)
 
@@ -135,28 +137,9 @@ def detect_tempocnn(audio_44k, lo, hi, predictor):
     if predictions.size == 0:
         return 0
 
-    bins = np.linspace(30, 286, 256)
-    avg = np.mean(predictions, axis=0)
-
-    # Mask outside range
-    mask = (bins >= lo) & (bins <= hi)
-    masked = avg.copy()
-    masked[~mask] = 0.0
-
-    if masked.sum() == 0:
-        # Use unmasked peak + harmonic correction
-        best_idx = int(np.argmax(avg))
-        wlo = max(0, best_idx - 1)
-        whi = min(len(avg), best_idx + 2)
-        wp, wb = avg[wlo:whi], bins[wlo:whi]
-        tempo = float(np.dot(wp, wb) / wp.sum()) if wp.sum() > 0 else float(bins[best_idx])
-        return int(round(_clamp(tempo, lo, hi)))
-
-    best_idx = int(np.argmax(masked))
-    wlo = max(0, best_idx - 1)
-    whi = min(len(masked), best_idx + 2)
-    wp, wb = masked[wlo:whi], bins[wlo:whi]
-    tempo = float(np.dot(wp, wb) / wp.sum()) if wp.sum() > 0 else float(bins[best_idx])
+    det = BPMDetector.__new__(BPMDetector)  # picking only; no model load
+    det._min_bpm, det._max_bpm = lo, hi
+    tempo, _ = det._pick_bpm(np.mean(predictions, axis=0))
     return int(round(tempo))
 
 

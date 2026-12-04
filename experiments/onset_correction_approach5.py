@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# SUPERSEDED 2026-12-01: the onset tiebreaker this harness built and tuned was
+# compensating for mislabelled TempoCNN classes (linspace 30-286 instead of
+# 30 + i). It was removed from production; see EXPERIMENT_LOG.md 2026-12-01.
+# Kept for the record only - it does not run against current keypipe.
 """
 Test Approach 5: Onset-assisted correction for TempoCNN BPM detection.
 

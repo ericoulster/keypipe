@@ -1,5 +1,9 @@
 """Wide BPM benchmark: essentia vs ONNX backends over the MIK-tagged library.
 
+Each backend runs its own full pipeline (essentia: TensorflowPredictTempoCNN;
+ONNX: numpy input pipeline + onnxruntime) through the shared production
+picking (highest class in range). Runs ONNX only when essentia is missing.
+
 Ground truth = BPM from filenames (Mixed In Key tags). Stratified sample
 across 10-BPM buckets; octave-aware exact-integer scoring (detected D
 matches tag T if D == round(T * m) for m in {1, 2, 0.5, 4, 0.25}).
@@ -65,21 +69,25 @@ def main():
     sample = stratify(harvest(), args.per_bucket, args.seed)
     print(f"benchmarking {len(sample)} tracks", flush=True)
 
-    ess = BPMDetector()
+    try:
+        ess = BPMDetector()
+    except ImportError as exc:
+        print(f"essentia unavailable ({exc}); ONNX backend only", flush=True)
+        ess = None
     onnx = OnnxBPMDetector()
 
     def work(item):
         path, tag = item
         try:
-            audio = ess._load_mono(path)
-            raw, _ = onnx._predict_bpm_raw(audio)  # identical probs either way
-            e_onset = ess._onset_bpm(audio)
-            o_onset = onnx._onset_bpm(audio)
-            e = ess._correct_with_onset(raw, e_onset)
-            o = onnx._correct_with_onset(raw, o_onset)
-            return (str(path), tag, raw, e_onset, o_onset, e, o, None)
+            audio = onnx._load_mono(path)
+            o_raw, o_conf = onnx._predict_bpm_raw(audio)
+            e = e_conf = None
+            if ess is not None:
+                e_raw, e_conf = ess._predict_bpm_raw(audio)
+                e = int(round(e_raw))
+            return (str(path), tag, e, e_conf, int(round(o_raw)), o_conf, None)
         except Exception as exc:
-            return (str(path), tag, None, None, None, None, None, str(exc))
+            return (str(path), tag, None, None, None, None, str(exc))
 
     rows, t0 = [], time.time()
     with ThreadPoolExecutor(max_workers=4) as pool:
@@ -92,19 +100,24 @@ def main():
 
     with open(args.out, "w", newline="") as fh:
         writer = csv.writer(fh)
-        writer.writerow(["path", "tag", "cnn_raw", "essentia_onset", "librosa_onset",
-                         "essentia_bpm", "onnx_bpm", "error"])
+        writer.writerow(["path", "tag", "essentia_bpm", "essentia_conf",
+                         "onnx_bpm", "onnx_conf", "error"])
         writer.writerows(rows)
 
-    ok = [r for r in rows if r[7] is None]
+    ok = [r for r in rows if r[6] is None]
     print(f"\nscored {len(ok)} / {len(rows)} (errors: {len(rows) - len(ok)})")
-    for label, idx in (("essentia", 5), ("onnx    ", 6)):
+    for r in rows:
+        if r[6] is not None:
+            print(f"  ERROR {r[0]}: {r[6]}")
+    backends = [("onnx    ", 4)] + ([("essentia", 2)] if ess is not None else [])
+    for label, idx in backends:
         exact = sum(octave_match(r[idx], r[1]) for r in ok)
         near = sum(near_octave_match(r[idx], r[1]) for r in ok)
         print(f"{label}: exact(octave-aware) {exact}/{len(ok)} "
               f"({exact/len(ok):.1%})   within +/-1: {near}/{len(ok)} ({near/len(ok):.1%})")
-    both = sum(r[5] == r[6] for r in ok)
-    print(f"backend agreement: {both}/{len(ok)} ({both/len(ok):.1%})")
+    if ess is not None:
+        both = sum(r[2] == r[4] for r in ok)
+        print(f"backend agreement: {both}/{len(ok)} ({both/len(ok):.1%})")
 
 
 if __name__ == "__main__":
